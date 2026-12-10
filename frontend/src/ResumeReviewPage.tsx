@@ -4,7 +4,7 @@ import { readResumePdf } from './lib/resume-pdf';
 import { ResumeLearningGoal } from './ResumeLearningGoal';
 
 type Objective = 'improve' | 'tailor' | 'learn';
-type Finding = { title: string; evidence?: string; action: string; learningSkill?: string };
+type Finding = { title: string; evidence?: string; action: string; learningSkill?: string; matchLabel?: string; canDraft?: boolean };
 const normalize = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#]*/gu)?.join(' ') ?? '';
 const lines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 const commonSkills = ['HTML', 'CSS', 'JavaScript', 'TypeScript', 'React', 'Next.js', 'Node.js', 'REST APIs', 'GraphQL', 'Python', 'Java', 'C++', 'C#', 'SQL', 'PostgreSQL', 'MongoDB', 'Git', 'Docker', 'AWS', 'Linux', 'Excel', 'Power BI', 'Data analysis', 'Machine learning', 'Unit testing', 'Accessibility', 'Communication', 'Teamwork'];
@@ -31,13 +31,18 @@ function review(resume: string, objective: Objective, criteria: string): Finding
 
   return [...new Set(lines(criteria))].map(requirement => {
     const phrase = normalize(requirement);
-    const evidence = resumeLines.find(line => (' ' + normalize(line) + ' ').includes(' ' + phrase + ' '));
+    const matches = resumeLines.filter(line => (' ' + normalize(line) + ' ').includes(' ' + phrase + ' '));
+    const actionLine = matches.find(line => /^(?:[-•*▪]\s*|\d+[.)]\s+)?(?:built|created|developed|designed|implemented|tested|used|wrote|analyzed|analysed|deployed|automated|improved|engineered|maintained|led)\b/i.test(line));
+    const evidence = actionLine ?? matches[0];
     return {
       title: requirement,
       ...(evidence ? { evidence } : {}),
       ...(!evidence ? { learningSkill: requirement } : {}),
+      matchLabel: actionLine ? 'Found in an action line' : evidence ? 'Mention found' : 'Phrase not found',
+      canDraft: objective === 'tailor' && !actionLine,
       action: evidence
-        ? 'Phrase found. Check whether the surrounding line explains how you used it.'
+        ? actionLine ? 'Check that this line explains your own contribution and gives enough context for the role.'
+          : 'If you used this skill in a project or role, add a bullet that explains what you did.'
         : objective === 'learn'
           ? 'Phrase not found. If this is new to you, build a small exercise using it and record what you did.'
           : 'Phrase not found. If you have relevant experience, describe it using a concrete example in your own words.',
@@ -45,8 +50,26 @@ function review(resume: string, objective: Objective, criteria: string): Finding
   });
 }
 
+function ResumeBulletDraft({ skill, onAdd, onClose }: { skill: string; onAdd: (bullet: string) => boolean; onClose: () => void }) {
+  const [bullet, setBullet] = useState('');
+  const [tooLong, setTooLong] = useState(false);
+  return <div className="skill-editor">
+    <div className="goal-field">
+      <label htmlFor="resume-evidence-bullet">Describe how you used {skill}</label>
+      <textarea id="resume-evidence-bullet" rows={3} maxLength={500} value={bullet} onChange={event => { setBullet(event.target.value); setTooLong(false); }} />
+      <span className="field-hint">Start with what you did, name the project or context, and include a result if you can support it.</span>
+    </div>
+    {tooLong && <p role="alert">There’s no room in the 20,000-character resume text box. Shorten the resume or the bullet first.</p>}
+    <div className="subtask-buttons">
+      <button className="button primary" type="button" disabled={!bullet.trim()} onClick={() => setTooLong(!onAdd(bullet.trim()))}>Add bullet to resume text</button>
+      <button className="button text-button" type="button" onClick={onClose}>Cancel bullet draft</button>
+    </div>
+  </div>;
+}
+
 export function ResumeReviewPage({ userId }: { userId: number }) {
   const [goalSkill, setGoalSkill] = useState<string | null>(null);
+  const [bulletSkill, setBulletSkill] = useState<string | null>(null);
   const [objective, setObjective] = useState<Objective>('improve');
   const [resume, setResume] = useState('');
   const [criteria, setCriteria] = useState('');
@@ -58,6 +81,7 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
   const [importNotice, setImportNotice] = useState('');
   useFormGuard(Boolean(resume || criteria || jobDescription), importing);
   useEffect(() => { document.title = 'Resume Review · CareerOS'; }, []);
+  useEffect(() => { setBulletSkill(null); }, [findings]);
 
   const requirements = lines(criteria);
   const requiresCriteria = objective !== 'improve';
@@ -143,7 +167,23 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
         <h2 id="resume-results">Review findings</h2>
         {requiresCriteria && <p className="field-hint">This compares the phrases you entered with the words in your resume. Check related experience and synonyms yourself.</p>}
         {findings ? <><p role="status">{findings.length} findings ready to review.</p><ul className="personal-skill-list">{findings.map((finding, index) =>
-          <li key={index}><div><h3>{finding.title}</h3>{finding.evidence && <blockquote className="skill-notes">{finding.evidence}</blockquote>}<p className="skill-notes">{finding.action}</p>{finding.learningSkill && goalSkill === null && <button className="button secondary" type="button" onClick={() => setGoalSkill(finding.learningSkill ?? null)}>Create learning goal</button>}</div></li>
+          <li key={index}><div>
+            <h3>{finding.title}</h3>
+            {finding.matchLabel && <p className="field-hint">{finding.matchLabel}</p>}
+            {finding.evidence && <blockquote className="skill-notes">{finding.evidence}</blockquote>}
+            <p className="skill-notes">{finding.action}</p>
+            <div className="subtask-buttons">
+              {finding.canDraft && <button className="button secondary" type="button" onClick={() => setBulletSkill(finding.title)}>Draft a resume bullet</button>}
+              {finding.learningSkill && goalSkill === null && <button className="button secondary" type="button" onClick={() => setGoalSkill(finding.learningSkill ?? null)}>Create learning goal</button>}
+            </div>
+            {bulletSkill === finding.title && <ResumeBulletDraft skill={finding.title} onClose={() => setBulletSkill(null)} onAdd={bullet => {
+              const updated = resume.trimEnd() + '\n• ' + bullet.replace(/\s*\r?\n\s*/g, ' ');
+              if (updated.length > 20000) return false;
+              setResume(updated);
+              setFindings(review(updated, objective, criteria));
+              return true;
+            }} />}
+          </div></li>
         )}</ul></> : <p>Your feedback will appear here after you run a review.</p>}
         {goalSkill !== null && <ResumeLearningGoal skill={goalSkill} userId={userId} onCancel={() => setGoalSkill(null)} />}
       </section>
