@@ -34,6 +34,12 @@ try {
     ['Custom Skill Student','custom-skills@example.test',await bcrypt.hash('Fictional browser test passphrase!',12)]);
   await database.query('INSERT INTO "User" (name,email,"passwordHash","updatedAt") VALUES ($1,$2,$3,NOW())',
     ['Project Link Student','project-links@example.test',await bcrypt.hash('Fictional browser test passphrase!',12)]);
+  const reviewer = (await database.query('INSERT INTO "User" (name,email,"passwordHash","updatedAt") VALUES ($1,$2,$3,NOW()) RETURNING id',
+    ['Resume Review Student', 'resume-review@example.test', await bcrypt.hash('Fictional browser test passphrase!', 12)])).rows[0];
+  const project = (await database.query('INSERT INTO "Project" ("userId",title,status,"updatedAt") VALUES ($1,$2,$3,NOW()) RETURNING id',
+    [reviewer.id, 'Fictional SQL tracker', 'COMPLETED'])).rows[0];
+  await database.query('INSERT INTO "ProjectSkill" ("projectId","skillId",evidence,"updatedAt") SELECT $1,id,$2,NOW() FROM "Skill" WHERE slug=$3',
+    [project.id, 'Built a SQL report for the project.', 'sql']);
 } finally { await database.end(); }
 const { createApp } = await import('../../src/app.ts');
 const { default: prisma } = await import('../../src/config/prisma.ts');

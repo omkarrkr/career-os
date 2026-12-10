@@ -2,10 +2,12 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useFormGuard } from './lib/form-guard';
 import { readResumePdf } from './lib/resume-pdf';
 import { ResumeLearningGoal } from './ResumeLearningGoal';
+import { ResumeProjectEvidence } from './ResumeProjectEvidence';
 import { inferJobPriorities, normalizePhrase as normalize, priorityLabels, type JobPriority } from './lib/job-priority';
 
 type Objective = 'improve' | 'tailor' | 'learn';
-type Finding = { title: string; evidence?: string; action: string; learningSkill?: string; matchLabel?: string; canDraft?: boolean; priority?: JobPriority };
+type Finding = { title: string; evidence?: string; action: string; learningSkill?: string; matchLabel?: string; canDraft?: boolean; priority?: JobPriority; needsEvidence?: boolean };
+const needsAttention = (finding: Finding) => finding.priority === 'required' && finding.needsEvidence;
 const lines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 const commonSkills = ['HTML', 'CSS', 'JavaScript', 'TypeScript', 'React', 'Next.js', 'Node.js', 'REST APIs', 'GraphQL', 'Python', 'Java', 'C++', 'C#', 'SQL', 'PostgreSQL', 'MongoDB', 'Git', 'Docker', 'AWS', 'Linux', 'Excel', 'Power BI', 'Data analysis', 'Machine learning', 'Unit testing', 'Accessibility', 'Communication', 'Teamwork'];
 
@@ -29,7 +31,7 @@ function review(resume: string, objective: Objective, criteria: string, prioriti
     }));
   }
 
-  return [...new Set(lines(criteria))].map(requirement => {
+  const findings = [...new Set(lines(criteria))].map(requirement => {
     const phrase = normalize(requirement);
     const matches = resumeLines.filter(line => (' ' + normalize(line) + ' ').includes(' ' + phrase + ' '));
     const actionLine = matches.find(line => /^(?:[-•*▪]\s*|\d+[.)]\s+)?(?:built|created|developed|designed|implemented|tested|used|wrote|analyzed|analysed|deployed|automated|improved|engineered|maintained|led)\b/i.test(line));
@@ -41,6 +43,7 @@ function review(resume: string, objective: Objective, criteria: string, prioriti
       ...(!evidence ? { learningSkill: requirement } : {}),
       matchLabel: actionLine ? 'Found in an action line' : evidence ? 'Mention found' : 'Phrase not found',
       canDraft: objective === 'tailor' && !actionLine,
+      needsEvidence: !actionLine,
       action: evidence
         ? actionLine ? 'Check that this line explains your own contribution and gives enough context for the role.'
           : 'If you used this skill in a project or role, add a bullet that explains what you did.'
@@ -49,15 +52,21 @@ function review(resume: string, objective: Objective, criteria: string, prioriti
           : 'Phrase not found. If you have relevant experience, describe it using a concrete example in your own words.',
     };
   });
+  return findings.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)));
 }
 
-function ResumeBulletDraft({ skill, onAdd, onClose }: { skill: string; onAdd: (bullet: string) => boolean; onClose: () => void }) {
+function ResumeBulletDraft({ skill, userId, onAdd, onClose }: { skill: string; userId: number; onAdd: (bullet: string) => boolean; onClose: () => void }) {
   const [bullet, setBullet] = useState('');
   const [tooLong, setTooLong] = useState(false);
   return <div className="skill-editor">
+    <ResumeProjectEvidence userId={userId} skill={skill} onUse={text => {
+      if (bullet.trim() && !window.confirm('Replace your current bullet draft with this evidence?')) return;
+      setBullet(text);
+      setTooLong(false);
+    }} />
     <div className="goal-field">
       <label htmlFor="resume-evidence-bullet">Describe how you used {skill}</label>
-      <textarea id="resume-evidence-bullet" rows={3} maxLength={500} value={bullet} onChange={event => { setBullet(event.target.value); setTooLong(false); }} />
+      <textarea id="resume-evidence-bullet" rows={3} maxLength={1000} value={bullet} onChange={event => { setBullet(event.target.value); setTooLong(false); }} />
       <span className="field-hint">Start with what you did, name the project or context, and include a result if you can support it.</span>
     </div>
     {tooLong && <p role="alert">There’s no room in the 20,000-character resume text box. Shorten the resume or the bullet first.</p>}
@@ -191,6 +200,7 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
           <li key={index}><div>
             <h3>{finding.title}</h3>
             {finding.priority && <p className="field-hint">Job priority · {priorityLabels[finding.priority]}</p>}
+            {needsAttention(finding) && <p className="field-hint">Focus first · Add an example of how you used this skill</p>}
             {finding.matchLabel && <p className="field-hint">{finding.matchLabel}</p>}
             {finding.evidence && <blockquote className="skill-notes">{finding.evidence}</blockquote>}
             <p className="skill-notes">{finding.action}</p>
@@ -198,8 +208,8 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
               {finding.canDraft && <button className="button secondary" type="button" onClick={() => setBulletSkill(finding.title)}>Draft a resume bullet</button>}
               {finding.learningSkill && goalSkill === null && <button className="button secondary" type="button" onClick={() => setGoalSkill(finding.learningSkill ?? null)}>Create learning goal</button>}
             </div>
-            {bulletSkill === finding.title && <ResumeBulletDraft skill={finding.title} onClose={() => setBulletSkill(null)} onAdd={bullet => {
-              const updated = resume.trimEnd() + '\n• ' + bullet.replace(/\s*\r?\n\s*/g, ' ');
+            {bulletSkill === finding.title && <ResumeBulletDraft skill={finding.title} userId={userId} onClose={() => setBulletSkill(null)} onAdd={bullet => {
+              const updated = resume.trimEnd() + '\n• ' + bullet.replace(/^(?:[-•*▪]\s*|\d+[.)]\s+)/u, '').replace(/\s*\r?\n\s*/g, ' ');
               if (updated.length > 20000) return false;
               setResume(updated);
               setFindings(review(updated, objective, criteria, priorities));
