@@ -2,10 +2,10 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useFormGuard } from './lib/form-guard';
 import { readResumePdf } from './lib/resume-pdf';
 import { ResumeLearningGoal } from './ResumeLearningGoal';
+import { inferJobPriorities, normalizePhrase as normalize, priorityLabels, type JobPriority } from './lib/job-priority';
 
 type Objective = 'improve' | 'tailor' | 'learn';
-type Finding = { title: string; evidence?: string; action: string; learningSkill?: string; matchLabel?: string; canDraft?: boolean };
-const normalize = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#]*/gu)?.join(' ') ?? '';
+type Finding = { title: string; evidence?: string; action: string; learningSkill?: string; matchLabel?: string; canDraft?: boolean; priority?: JobPriority };
 const lines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 const commonSkills = ['HTML', 'CSS', 'JavaScript', 'TypeScript', 'React', 'Next.js', 'Node.js', 'REST APIs', 'GraphQL', 'Python', 'Java', 'C++', 'C#', 'SQL', 'PostgreSQL', 'MongoDB', 'Git', 'Docker', 'AWS', 'Linux', 'Excel', 'Power BI', 'Data analysis', 'Machine learning', 'Unit testing', 'Accessibility', 'Communication', 'Teamwork'];
 
@@ -14,7 +14,7 @@ function suggestRequirements(description: string) {
   return commonSkills.filter(skill => words.includes(' ' + normalize(skill) + ' ')).slice(0, 20);
 }
 
-function review(resume: string, objective: Objective, criteria: string): Finding[] {
+function review(resume: string, objective: Objective, criteria: string, priorities: Map<string, JobPriority>): Finding[] {
   const resumeLines = lines(resume);
   if (objective === 'improve') {
     const bullets = resumeLines.filter(line => /^[-•*▪]\s*|^\d+[.)]\s+/.test(line));
@@ -36,6 +36,7 @@ function review(resume: string, objective: Objective, criteria: string): Finding
     const evidence = actionLine ?? matches[0];
     return {
       title: requirement,
+      ...(objective === 'tailor' ? { priority: priorities.get(phrase) ?? 'unspecified' } : {}),
       ...(evidence ? { evidence } : {}),
       ...(!evidence ? { learningSkill: requirement } : {}),
       matchLabel: actionLine ? 'Found in an action line' : evidence ? 'Mention found' : 'Phrase not found',
@@ -74,6 +75,7 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
   const [resume, setResume] = useState('');
   const [criteria, setCriteria] = useState('');
   const [jobDescription, setJobDescription] = useState('');
+  const [priorityOverrides, setPriorityOverrides] = useState<Record<string, JobPriority>>({});
   const [suggestionNotice, setSuggestionNotice] = useState('');
   const [findings, setFindings] = useState<Finding[] | null>(null);
   const [importing, setImporting] = useState(false);
@@ -88,9 +90,13 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
   const invalidCriteria = requiresCriteria && (
     !requirements.length || requirements.length > 20 || requirements.some(line => !normalize(line) || line.length > 100)
   );
+  const priorities = objective === 'tailor' && !invalidCriteria ? inferJobPriorities(jobDescription, requirements) : new Map<string, JobPriority>();
+  for (const [phrase, value] of Object.entries(priorityOverrides)) {
+    if (priorities.has(phrase)) priorities.set(phrase, value);
+  }
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!importing && resume.trim() && !invalidCriteria) setFindings(review(resume, objective, criteria));
+    if (!importing && resume.trim() && !invalidCriteria) setFindings(review(resume, objective, criteria, priorities));
   };
   const importPdf = async (file: File) => {
     if (importing || (resume.trim() && !window.confirm('Replace the current resume text with this PDF?'))) return;
@@ -115,7 +121,7 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
       <form className="panel skills-panel skill-form" onSubmit={submit}>
         <div className="goal-field">
           <label htmlFor="resume-objective">What do you want to do?</label>
-          <select id="resume-objective" value={objective} onChange={event => { setObjective(event.target.value as Objective); setCriteria(''); setSuggestionNotice(''); setFindings(null); }}>
+          <select id="resume-objective" value={objective} onChange={event => { setObjective(event.target.value as Objective); setCriteria(''); setPriorityOverrides({}); setSuggestionNotice(''); setFindings(null); }}>
             <option value="improve">Improve my resume</option>
             <option value="tailor">Tailor it to a job</option>
             <option value="learn">Choose what to learn next</option>
@@ -140,7 +146,7 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
         </div>
         {objective === 'tailor' && <div className="goal-field">
           <label htmlFor="job-description">Job description</label>
-          <textarea id="job-description" rows={7} maxLength={20000} value={jobDescription} onChange={event => { setJobDescription(event.target.value); setSuggestionNotice(''); setFindings(null); }} />
+          <textarea id="job-description" rows={7} maxLength={20000} value={jobDescription} onChange={event => { setJobDescription(event.target.value); setPriorityOverrides({}); setSuggestionNotice(''); setFindings(null); }} />
           <button className="button secondary" type="button" disabled={!jobDescription.trim()} onClick={() => {
             const suggestions = suggestRequirements(jobDescription);
             if (!suggestions.length) {
@@ -160,8 +166,23 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
           <span className="field-hint">Enter up to 20 short phrases, one per line. For example, SQL or REST APIs.</span>
           {criteria.trim() && invalidCriteria && <p role="alert">Use 1–20 phrases with letters or numbers and at most 100 characters each.</p>}
         </div>}
+        {priorities.size > 0 && <fieldset className="skill-editor">
+          <legend>Confirm job priorities</legend>
+          <p className="field-hint">Review the suggested priority for each phrase. Use Unspecified when the posting is unclear.</p>
+          {[...new Map(requirements.map(phrase => [normalize(phrase), phrase]))].map(([key, phrase]) => <div className="goal-field" key={key}>
+            <label>{phrase} priority
+              <select value={priorities.get(key)} onChange={event => {
+                const value = event.target.value as JobPriority;
+                setPriorityOverrides(current => ({ ...current, [key]: value }));
+                setFindings(null);
+              }}>
+                {Object.entries(priorityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+          </div>)}
+        </fieldset>}
         <button className="button primary" disabled={importing || !resume.trim() || invalidCriteria}>Review resume</button>
-        <button className="button text-button" type="button" disabled={importing} onClick={() => { setResume(''); setCriteria(''); setJobDescription(''); setSuggestionNotice(''); setFindings(null); setImportNotice(''); setImportError(''); }}>Clear review</button>
+        <button className="button text-button" type="button" disabled={importing} onClick={() => { setResume(''); setCriteria(''); setJobDescription(''); setPriorityOverrides({}); setSuggestionNotice(''); setFindings(null); setImportNotice(''); setImportError(''); }}>Clear review</button>
       </form>
       <section className="panel skills-panel" aria-labelledby="resume-results">
         <h2 id="resume-results">Review findings</h2>
@@ -169,6 +190,7 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
         {findings ? <><p role="status">{findings.length} findings ready to review.</p><ul className="personal-skill-list">{findings.map((finding, index) =>
           <li key={index}><div>
             <h3>{finding.title}</h3>
+            {finding.priority && <p className="field-hint">Job priority · {priorityLabels[finding.priority]}</p>}
             {finding.matchLabel && <p className="field-hint">{finding.matchLabel}</p>}
             {finding.evidence && <blockquote className="skill-notes">{finding.evidence}</blockquote>}
             <p className="skill-notes">{finding.action}</p>
@@ -180,7 +202,7 @@ export function ResumeReviewPage({ userId }: { userId: number }) {
               const updated = resume.trimEnd() + '\n• ' + bullet.replace(/\s*\r?\n\s*/g, ' ');
               if (updated.length > 20000) return false;
               setResume(updated);
-              setFindings(review(updated, objective, criteria));
+              setFindings(review(updated, objective, criteria, priorities));
               return true;
             }} />}
           </div></li>
